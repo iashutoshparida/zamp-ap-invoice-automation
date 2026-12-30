@@ -92,7 +92,7 @@ async def run_invoice_pipeline_stream(
         "event": "stage_start",
         "stage": 3,
         "title": "Deterministic Policy & Compliance Engine",
-        "subtitle": "Running 6 pure-Python AP controls (duplicates, math, split-PO & tolerance)",
+        "subtitle": "Running 9 pure-Python controls (duplicates, math, PO, signature & tax rules)",
     }
     t0 = time.perf_counter()
     rules = evaluate_all_rules(extracted, vendor_match, po_match)

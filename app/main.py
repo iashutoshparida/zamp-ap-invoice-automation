@@ -1,6 +1,7 @@
 """FastAPI application serving the live AP Invoice Automation Engine & Web UI."""
 
 import json
+import re
 import shutil
 import uuid
 from pathlib import Path
@@ -22,10 +23,14 @@ from app.database import (
     get_dashboard_metrics,
     add_vendor,
     set_vendor_status,
+    get_vendor,
+    get_purchase_order,
+    add_purchase_order,
+    cancel_purchase_order,
 )
 from app.matching import normalize_company_name
 from app.pipeline import run_invoice_pipeline_stream
-from app.schemas import HumanOverrideRequest, SettingsUpdateRequest, VendorCreateRequest, VendorStatusRequest
+from app.schemas import HumanOverrideRequest, POCreateRequest, SettingsUpdateRequest, VendorCreateRequest, VendorStatusRequest
 
 app = FastAPI(
     title="VeriPay AP — AI Invoice Processing Engine",
@@ -265,6 +270,43 @@ def update_vendor_status(vendor_id: str, req: VendorStatusRequest):
     if not updated:
         raise HTTPException(status_code=404, detail="Vendor not found")
     return updated
+
+
+@app.post("/api/purchase-orders", status_code=201)
+def create_purchase_order(req: POCreateRequest):
+    vendor = get_vendor(req.vendor_id)
+    if not vendor or vendor["status"] != "ACTIVE":
+        raise HTTPException(status_code=400, detail="Choose an active approved vendor.")
+    number = req.po_number.strip().upper()
+    if number and not re.fullmatch(r"PO-\d{3,6}", number):
+        raise HTTPException(status_code=400, detail="PO number must look like PO-1051 (PO- followed by 3 to 6 digits).")
+    if number and get_purchase_order(number):
+        raise HTTPException(status_code=409, detail=f"{number} already exists.")
+    items = [
+        {
+            "description": li.description.strip(),
+            "quantity": li.quantity,
+            "unit_price": li.unit_price,
+            "amount": round(li.quantity * li.unit_price, 2),
+        }
+        for li in req.line_items
+    ]
+    if not all(li["description"] for li in items):
+        raise HTTPException(status_code=400, detail="Every line needs a description.")
+    subtotal = round(sum(li["amount"] for li in items), 2)
+    if req.po_total < subtotal - 0.01:
+        raise HTTPException(status_code=400, detail=f"PO total cannot be less than the line items ({subtotal:,.2f}).")
+    return add_purchase_order(number or None, vendor, req.currency, round(req.po_total, 2), items)
+
+
+@app.post("/api/purchase-orders/{po_number}/cancel")
+def cancel_po(po_number: str):
+    po = get_purchase_order(po_number)
+    if not po:
+        raise HTTPException(status_code=404, detail="PO not found")
+    if po["prior_invoiced"] > 0:
+        raise HTTPException(status_code=409, detail=f"{po['po_number']} has already been invoiced, so it cannot be cancelled.")
+    return cancel_purchase_order(po["po_number"])
 
 
 @app.get("/api/settings")

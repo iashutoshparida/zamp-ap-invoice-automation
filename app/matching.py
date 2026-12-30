@@ -46,6 +46,7 @@ def match_vendor(vendor_name: Optional[str]) -> VendorMatchResult:
                 vendor_id=v["vendor_id"],
                 canonical_name=v["name"],
                 vendor_email=v["email"],
+                tax_id=v["tax_id"] or None,
                 status=v["status"],
                 similarity_score=1.0,
                 match_method="exact",
@@ -66,6 +67,7 @@ def match_vendor(vendor_name: Optional[str]) -> VendorMatchResult:
             vendor_id=best_match["vendor_id"],
             canonical_name=best_match["name"],
             vendor_email=best_match["email"],
+            tax_id=best_match["tax_id"] or None,
             status=best_match["status"],
             similarity_score=round(best_score, 3),
             match_method=best_method,
@@ -83,6 +85,13 @@ def match_purchase_order(
 ) -> POMatchResult:
     if extracted.po_number:
         po = get_purchase_order(extracted.po_number)
+        problem = None
+        if po and vendor_match.matched and po["vendor_id"] != vendor_match.vendor_id:
+            problem = f"Invoice from {vendor_match.canonical_name} cites {po['po_number']}, which was issued to a different vendor."
+        elif po and po["status"] == "CANCELLED":
+            problem = f"Invoice cites {po['po_number']}, which has been cancelled."
+        if problem:
+            return POMatchResult(matched=False, po_number=po["po_number"], match_method="none", notes=problem)
         if po:
             return POMatchResult(
                 matched=True,

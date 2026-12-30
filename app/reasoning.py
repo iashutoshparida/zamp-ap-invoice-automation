@@ -33,7 +33,8 @@ def synthesize_decision(
         if r.status == "FAIL":
             risk_score += 35 if r.rule_id in ("R1_VENDOR", "R3_DUPLICATE") else 25
         elif r in warnings:
-            risk_score += 20
+            # Paperwork gaps matter less than money or identity problems.
+            risk_score += 10 if r.rule_id in ("R7_AUTHENTICATION", "R8_STATUTORY", "R9_RED_FLAGS") else 20
     if extracted.is_scanned_image:
         risk_score += 5
     risk_score = min(100, max(2, risk_score))

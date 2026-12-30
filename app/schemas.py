@@ -11,6 +11,27 @@ class LineItem(BaseModel):
     amount: float = 0.0
 
 
+class ComplianceFacts(BaseModel):
+    """What an auditor looks for on the document beyond the payment fields."""
+
+    text_checked: bool = False
+    document_title: Optional[str] = None
+    supplier_gstin: Optional[str] = None
+    buyer_gstin: Optional[str] = None
+    supplier_tax_id: Optional[str] = None
+    buyer_name: Optional[str] = None
+    classification_codes: List[str] = Field(default_factory=list)  # HSN / SAC
+    place_of_supply: Optional[str] = None
+    reverse_charge_stated: bool = False
+    tax_heads: Dict[str, float] = Field(default_factory=dict)  # IGST / CGST / SGST / UTGST amounts
+    irn: Optional[str] = None
+    einvoice_exemption_declared: bool = False
+    is_ticket: bool = False
+    already_paid_evidence: Optional[str] = None
+    amount_in_words: Optional[str] = None
+    authentication: Optional[str] = None
+
+
 class ExtractedInvoice(BaseModel):
     vendor_name: Optional[str] = None
     vendor_address: Optional[str] = None
@@ -30,6 +51,7 @@ class ExtractedInvoice(BaseModel):
     overall_confidence: float = 0.95
     field_confidence: Dict[str, float] = Field(default_factory=dict)
     extraction_notes: List[str] = Field(default_factory=list)
+    compliance: ComplianceFacts = Field(default_factory=ComplianceFacts)
 
 
 class VendorMatchResult(BaseModel):
@@ -37,6 +59,7 @@ class VendorMatchResult(BaseModel):
     vendor_id: Optional[str] = None
     canonical_name: Optional[str] = None
     vendor_email: Optional[str] = None
+    tax_id: Optional[str] = None
     status: Optional[str] = None
     similarity_score: float = 0.0
     match_method: str = "none"  # exact | fuzzy | none
@@ -89,6 +112,20 @@ class VendorCreateRequest(BaseModel):
 
 class VendorStatusRequest(BaseModel):
     status: str  # ACTIVE | INACTIVE
+
+
+class POLineItemRequest(BaseModel):
+    description: str = Field(min_length=1, max_length=300)
+    quantity: float = Field(gt=0, allow_inf_nan=False)
+    unit_price: float = Field(ge=0, allow_inf_nan=False)
+
+
+class POCreateRequest(BaseModel):
+    vendor_id: str
+    po_number: str = Field(default="", max_length=20)
+    currency: str = Field(default="USD", pattern=r"^[A-Z]{3}$")
+    po_total: float = Field(gt=0, allow_inf_nan=False)
+    line_items: List[POLineItemRequest] = Field(min_length=1, max_length=50)
 
 
 class SettingsUpdateRequest(BaseModel):

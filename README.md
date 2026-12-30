@@ -10,13 +10,16 @@ An end-to-end Accounts Payable automation workflow built for the **AI Solutions 
 
 1. **Stage 1 — Document Ingestion & Extraction (AI / OCR Layer):** Accepts digital or image-only scanned PDFs. Uses Google Gemini Multimodal (`gemini-2.5-flash`) with strict JSON structured outputs, plus a built-in deterministic fallback parser so the app works immediately out of the box.
 2. **Stage 2 — Vendor Normalization & PO Lookup:** Cleans legal suffixes (`LLC`, `Inc.`, `Corp.`) via fuzzy matching against the approved vendor master. Matches explicit PO references or **infers missing POs** using weighted line-item description similarity (70%) + amount proximity (30%).
-3. **Stage 3 — Deterministic Policy & Compliance Engine (Pure Python):** Runs 6 auditable controls with zero LLM math:
+3. **Stage 3 — Deterministic Policy & Compliance Engine (Pure Python):** Runs 9 auditable controls with zero LLM math:
    - `R1` Approved Active Vendor Check (unknown vendors are flagged for review; deactivated vendors are rejected)
    - `R2` Mandatory Fields & Extraction Confidence Floor
    - `R3` Exact & Near-Duplicate Detection (30-day rolling window + stem normalization catching `INV-882` vs `INV-882-R`)
    - `R4` Purchase Order Match (Explicit vs. Inferred; no PO is flagged for review, a non-existent PO is rejected)
    - `R5` Line-Item, Tax & Grand Total Arithmetic Verification
    - `R6` Cumulative Split-PO Ceiling & Line-Item Unit-Price Creep Tolerance (`±2%` or `$50`, whichever is lower)
+   - `R7` Signature, stamp, digital signature, IRN or computer-generated statement (India: CGST Rule 46(q); not required in the US)
+   - `R8` Statutory contents: India (CGST Rules 36, 46, 49) or US (IRS records guidance, Form W-9, FAR 32.905 as a benchmark)
+   - `R9` Audit red flags: already paid, bad dates, amount in words mismatch, billed to another company
 4. **Stage 4 — Plain-English Decision Synthesis:** Produces `AUTO_APPROVED`, `FLAGGED_FOR_REVIEW`, or `REJECTED` with a transparent `0–100` risk score, plain-English buyer explanation, recommended next step, and an auto-drafted vendor reply email whenever action is needed.
 5. **Stage 5 — Audit Trail & Dynamic PO Ledger:** Persists every run to SQLite (`data/ap_ops.db`), supports Human-in-the-Loop overrides (`Approve Anyway` / `Confirm Rejection`), and automatically updates remaining PO balances upon approval.
 
@@ -43,6 +46,12 @@ Open **http://localhost:8000** in your browser.
 
 ### Adding Approved Vendors
 Open **PO Ledger & Rules → Approved Vendor Master → Add vendor**, or use the **Add … to approved vendors** button on a flagged invoice. Vendors can be deactivated from the same list, and vendors you add survive **Reset Demo**.
+
+### Creating Purchase Orders
+Open **PO Ledger & Rules → Create PO**. The PO total should include tax. An invoice is auto-approved only if it prints the PO number (such as `PO-1051`) and passes every check; a PO found by matching items is always sent to a person. Uninvoiced POs can be cancelled, and POs you add survive **Reset Demo** with their balances cleared.
+
+### Statutory Checks: Scope and Limits
+`R7`-`R9` support a human reviewer. They do not certify an invoice or replace a CA / CPA. The app does not validate digital-signature certificates, judge whether a signature is genuine, or look up GSTINs, IRNs or GSTR-2B online. Stamps and signatures on scanned pages need a Gemini key. Set `COMPANY_NAME` and `COMPANY_GSTIN` to flag invoices addressed to someone else.
 
 ### Optional: Enable Live Gemini Multimodal OCR
 1. Get a free API key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey).

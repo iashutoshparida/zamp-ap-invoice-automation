@@ -8,6 +8,7 @@ from app.config import DB_PATH
 
 
 SEED_VENDOR_IDS = ("V-1001", "V-1002", "V-1003", "V-1004", "V-1005")
+SEED_PO_NUMBERS = ("PO-1041", "PO-1042", "PO-1045", "PO-1048", "PO-1050")
 
 
 def get_connection() -> sqlite3.Connection:
@@ -21,13 +22,20 @@ def init_db(force_reset: bool = False) -> None:
     cur = conn.cursor()
 
     added_vendors: List[Any] = []
+    added_pos: List[Any] = []
     if force_reset:
-        # Vendors a user added are kept, so resetting the demo does not undo their onboarding.
+        # Vendors and POs a user added are kept (with PO balances cleared), so a reset does not undo their setup.
         if cur.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vendors'").fetchone():
             added_vendors = [tuple(r) for r in cur.execute(
                 "SELECT vendor_id, name, tax_id, payment_terms, email, status FROM vendors "
                 f"WHERE vendor_id NOT IN ({','.join('?' * len(SEED_VENDOR_IDS))})",
                 SEED_VENDOR_IDS,
+            ).fetchall()]
+            added_pos = [tuple(r) for r in cur.execute(
+                "SELECT po_number, vendor_id, vendor_name, po_date, currency, po_total, 0.0, tax_embedded, "
+                "CASE status WHEN 'CANCELLED' THEN 'CANCELLED' ELSE 'OPEN' END, line_items_json FROM purchase_orders "
+                f"WHERE po_number NOT IN ({','.join('?' * len(SEED_PO_NUMBERS))})",
+                SEED_PO_NUMBERS,
             ).fetchall()]
         cur.executescript("""
             DROP TABLE IF EXISTS runs;
@@ -97,6 +105,9 @@ def init_db(force_reset: bool = False) -> None:
             "INSERT INTO vendors (vendor_id, name, tax_id, payment_terms, email, status) VALUES (?, ?, ?, ?, ?, ?)",
             added_vendors,
         )
+        conn.commit()
+    if added_pos:
+        cur.executemany("INSERT INTO purchase_orders VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", added_pos)
         conn.commit()
 
     conn.close()
@@ -404,6 +415,34 @@ def get_purchase_order(po_number: str) -> Optional[Dict[str, Any]]:
     return d
 
 
+def add_purchase_order(
+    po_number: Optional[str], vendor: Dict[str, Any], currency: str, po_total: float, line_items: List[Dict[str, Any]]
+) -> Dict[str, Any]:
+    conn = get_connection()
+    if not po_number:
+        last = conn.execute("SELECT MAX(CAST(SUBSTR(po_number, 4) AS INTEGER)) AS n FROM purchase_orders").fetchone()["n"]
+        po_number = f"PO-{(last or 1000) + 1}"
+    conn.execute(
+        """INSERT INTO purchase_orders
+           (po_number, vendor_id, vendor_name, po_date, currency, po_total, prior_invoiced, tax_embedded, status, line_items_json)
+           VALUES (?, ?, ?, ?, ?, ?, 0.0, 0, 'OPEN', ?)""",
+        (po_number, vendor["vendor_id"], vendor["name"], datetime.utcnow().strftime("%Y-%m-%d"), currency, po_total, json.dumps(line_items)),
+    )
+    conn.commit()
+    conn.close()
+    return get_purchase_order(po_number)
+
+
+def cancel_purchase_order(po_number: str) -> Optional[Dict[str, Any]]:
+    conn = get_connection()
+    conn.execute(
+        "UPDATE purchase_orders SET status = 'CANCELLED' WHERE po_number = ? AND prior_invoiced = 0", (po_number,)
+    )
+    conn.commit()
+    conn.close()
+    return get_purchase_order(po_number)
+
+
 def update_po_invoiced_amount(po_number: str, added_amount: float) -> None:
     conn = get_connection()
     row = conn.execute("SELECT po_total, prior_invoiced FROM purchase_orders WHERE po_number = ?", (po_number,)).fetchone()
@@ -510,7 +549,9 @@ def apply_human_override(run_id: str, action: str, reviewer_name: str, note: str
     if action == "APPROVED_BY_HUMAN" and run["final_status"] not in ("AUTO_APPROVED", "APPROVED_BY_HUMAN"):
         po_num = run.get("po_number")
         amt = run.get("total_amount") or 0.0
-        po = get_purchase_order(po_num) if po_num else None
+        # Only charge a PO the invoice validly matched, not one it merely cited.
+        po_was_matched = run["matching"].get("po", {}).get("matched")
+        po = get_purchase_order(po_num) if po_num and po_was_matched else None
         if po and amt > 0 and po["currency"] == (run.get("currency") or "USD"):
             update_po_invoiced_amount(po_num, amt)
 

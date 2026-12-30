@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from typing import List, Dict, Any, Optional
 
+from app.compliance import evaluate_compliance_rules
 from app.config import POLICY_CONFIG
 from app.database import list_runs
 from app.money import format_money
@@ -37,6 +38,7 @@ def evaluate_all_rules(
         _rule_po_matching(extracted, po_match),
         _rule_arithmetic_integrity(extracted),
         _rule_po_balance_and_tolerance(extracted, po_match),
+        *evaluate_compliance_rules(extracted, vendor_match, po_match),
     ]
 
 

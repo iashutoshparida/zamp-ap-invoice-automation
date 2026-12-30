@@ -9,6 +9,7 @@ from typing import Optional, Dict, Any, List
 from pypdf import PdfReader
 
 from app import config
+from app.compliance import merge_ai_facts, read_facts
 from app.schemas import ExtractedInvoice, LineItem
 
 try:
@@ -56,8 +57,26 @@ Return STRICT JSON matching this schema:
     "total_amount": 0.0-1.0,
     "line_items": 0.0-1.0
   },
-  "extraction_notes": ["short factual notes about layout, scan quality, tax bundling, or missing fields"]
+  "extraction_notes": ["short factual notes about layout, scan quality, tax bundling, or missing fields"],
+  "compliance": {
+    "document_title": "Tax Invoice, Bill of Supply, or null",
+    "supplier_gstin": "15-character Indian GSTIN of the supplier or null",
+    "buyer_gstin": "15-character Indian GSTIN of the customer or null",
+    "supplier_tax_id": "US EIN/TIN of the supplier or null",
+    "buyer_name": "customer the invoice is addressed to, or null",
+    "classification_codes": ["HSN or SAC codes"],
+    "place_of_supply": "string or null",
+    "reverse_charge_stated": boolean,
+    "tax_heads": {"IGST": number, "CGST": number, "SGST": number, "UTGST": number},
+    "irn": "64-character e-invoice reference or null",
+    "already_paid_evidence": "exact words showing the invoice is already paid, or null",
+    "amount_in_words": "string or null",
+    "authentication": "signature_and_stamp | signature_image | company_stamp | electronic_remark | label_only | null"
+  }
 }
+For tax_heads include only the taxes printed. For authentication, LOOK at the page image: report signature_image only if you can see
+an actual handwritten or drawn signature, company_stamp only if you can see a stamp or seal, electronic_remark if it is stated that the
+invoice is computer generated or needs no signature, and label_only if a signatory line is blank. A company logo is not a stamp.
 """
 
 
@@ -100,23 +119,32 @@ async def extract_invoice(
     api_key = (api_key_override or config.GEMINI_API_KEY or "").strip()
     model = (model_override or config.GEMINI_MODEL or "gemini-2.5-flash").strip()
 
+    facts = read_facts(full_text, pdf_path)
+
     if api_key and httpx is not None:
         try:
-            return await _extract_via_gemini(pdf_path, api_key, model, is_scanned)
+            result, ai_facts = await _extract_via_gemini(pdf_path, api_key, model, is_scanned)
+            result.compliance = merge_ai_facts(facts, ai_facts)
+            return result
         except Exception as exc:
+            # The request URL contains the API key, so only the error type and HTTP status are kept.
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            reason = f"{type(exc).__name__}{f', HTTP {status}' if status else ''}"
             fallback = _extract_local(pdf_path, full_text, is_scanned, meta)
+            fallback.compliance = facts
             fallback.extraction_notes.insert(
-                0,
-                f"Gemini API call failed ({type(exc).__name__}: {str(exc)[:120]}); automatically switched to local fallback extractor.",
+                0, f"Gemini API call failed ({reason}); automatically switched to local fallback extractor."
             )
             return fallback
 
-    return _extract_local(pdf_path, full_text, is_scanned, meta)
+    result = _extract_local(pdf_path, full_text, is_scanned, meta)
+    result.compliance = facts
+    return result
 
 
 async def _extract_via_gemini(
     pdf_path: Path, api_key: str, model: str, is_scanned: bool
-) -> ExtractedInvoice:
+) -> tuple[ExtractedInvoice, Dict[str, Any]]:
     pdf_bytes = pdf_path.read_bytes()
     b64_pdf = base64.b64encode(pdf_bytes).decode("ascii")
 
@@ -153,7 +181,7 @@ async def _extract_via_gemini(
     if is_scanned:
         notes.insert(0, "Image-only scanned PDF detected — extracted directly via Gemini Multimodal Vision OCR.")
 
-    return ExtractedInvoice(
+    invoice = ExtractedInvoice(
         vendor_name=parsed.get("vendor_name"),
         vendor_address=parsed.get("vendor_address"),
         invoice_number=parsed.get("invoice_number"),
@@ -173,6 +201,7 @@ async def _extract_via_gemini(
         field_confidence=parsed.get("field_confidence") or {},
         extraction_notes=notes,
     )
+    return invoice, parsed.get("compliance") or {}
 
 
 def _extract_local(
@@ -290,6 +319,7 @@ def _extract_local(
 
     return ExtractedInvoice(
         vendor_name=vendor_name,
+        vendor_address=_find_vendor_address(lines, vendor_name),
         invoice_number=invoice_number,
         invoice_date=invoice_date,
         due_date=due_date,
@@ -428,6 +458,24 @@ def _find_vendor_name(lines: List[str]) -> Optional[str]:
     for ln in header[:6]:
         if len(ln) >= 3 and not NOT_A_VENDOR.search(ln):
             return ln
+    return None
+
+
+def _find_vendor_address(lines: List[str], vendor_name: Optional[str]) -> Optional[str]:
+    """Collect the lines under the vendor name up to and including a ZIP / PIN code."""
+    if not vendor_name:
+        return None
+    postcode = re.compile(r"\b[A-Z]{2}\s+\d{5}(?:-\d{4})?\b|\b[A-Za-z]+\s+\d{5}$|\b[1-9]\d{2}\s?\d{3}\b")
+    for i, ln in enumerate(lines):
+        if vendor_name not in ln:
+            continue
+        parts: List[str] = []
+        for candidate in lines[i + 1:i + 8]:
+            if re.match(r"(?:bill|ship|invoice|description|billing\s+contact|gstin|pan)\b", candidate, re.IGNORECASE):
+                break
+            parts.append(re.sub(r"^(?:address\s*:|\*)\s*", "", candidate, flags=re.IGNORECASE))
+            if postcode.search(candidate):
+                return ", ".join(p.strip(" ,") for p in parts)
     return None
 
 

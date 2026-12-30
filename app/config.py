@@ -25,6 +25,10 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
 DEMO_OCR_FALLBACK = os.getenv("DEMO_OCR_FALLBACK", "true").lower() == "true"
 
+# Optional: your own company, so invoices addressed to someone else are flagged
+COMPANY_NAME = os.getenv("COMPANY_NAME", "").strip()
+COMPANY_GSTIN = os.getenv("COMPANY_GSTIN", "").strip().upper()
+
 # Deterministic AP Policy Thresholds (Documented Assumptions)
 POLICY_CONFIG = {
     "po_tolerance_pct": 2.0,          # Max allowed positive variance over PO (%)
@@ -35,6 +39,7 @@ POLICY_CONFIG = {
     "vendor_fuzzy_threshold": 0.78,   # Minimum similarity score to match approved vendor name
     "po_infer_threshold": 0.55,       # Minimum line-item/amount similarity to infer missing PO
     "auto_approve_min_confidence": 0.80,  # Minimum extraction confidence for touchless approval
+    "stale_invoice_days": 180,        # Flag invoices older than this when no PO explains them
 }
 
 POLICY_ASSUMPTIONS = [
@@ -67,5 +72,20 @@ POLICY_ASSUMPTIONS = [
         "rule": "Vendor Master Gating",
         "setting": "Only ACTIVE approved vendors can be auto-approved; unknown vendors go to human review and deactivated vendors are rejected",
         "rationale": "Blocks payment fraud and unauthorized spend before an invoice enters payment queues."
+    },
+    {
+        "rule": "Signature & Authentication (India)",
+        "setting": "Signature, stamp, digital signature, IRN or computer-generated statement; none found goes to review",
+        "rationale": "CGST Rule 46(q) requires a signature or digital signature, with an exception for electronic invoices. US invoices need none."
+    },
+    {
+        "rule": "Statutory Contents (India / US)",
+        "setting": "India: CGST Rules 36, 46, 49. US: IRS records guidance, Form W-9, FAR 32.905 as a benchmark",
+        "rationale": "Gaps are flagged, not rejected, because a person can often obtain the missing detail from the supplier."
+    },
+    {
+        "rule": "Audit Red Flags",
+        "setting": "Already paid, future-dated, over 180 days old without a PO, amount in words mismatch, billed to another company",
+        "rationale": "Catches problems a reviewer would notice even when the arithmetic is right."
     }
 ]

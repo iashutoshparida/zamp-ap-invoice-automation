@@ -3,7 +3,7 @@
 const STAGES_META = [
   { num: 1, title: "Document Ingestion & Extraction", subtitle: "Inspecting PDF layer & extracting structured fields (AI / OCR)" },
   { num: 2, title: "Vendor Normalization & PO Lookup", subtitle: "Matching vendor master & locating explicit or inferred Purchase Order" },
-  { num: 3, title: "Deterministic Policy & Compliance Engine", subtitle: "Running 6 pure-Python AP controls (duplicates, math, split-PO & tolerance)" },
+  { num: 3, title: "Deterministic Policy & Compliance Engine", subtitle: "Running 9 pure-Python controls (duplicates, math, PO, signature & tax rules)" },
   { num: 4, title: "Decision & Plain-English Reasoning", subtitle: "Synthesizing executive verdict, risk score & vendor communication draft" },
   { num: 5, title: "Audit Trail & Ledger Persistence", subtitle: "Committing immutable run record & updating PO balance if auto-approved" },
 ];
@@ -140,10 +140,92 @@ async function setVendorStatus(vendorId, status) {
   showToast(`${vendor.name} is now ${status === "ACTIVE" ? "active" : "deactivated"}.`);
 }
 
+async function openPoModal() {
+  const data = await (await fetch("/api/master-data")).json();
+  document.getElementById("po-vendor").innerHTML = data.vendors
+    .filter((v) => v.status === "ACTIVE")
+    .map((v) => `<option value="${escapeHtml(v.vendor_id)}">${escapeHtml(v.name)}</option>`)
+    .join("");
+  document.getElementById("po-number").value = "";
+  document.getElementById("po-lines").innerHTML = "";
+  const total = document.getElementById("po-total");
+  total.value = "";
+  delete total.dataset.edited;
+  addPoLine();
+  document.getElementById("po-error").classList.add("hidden");
+  document.getElementById("po-modal").classList.remove("hidden");
+  document.getElementById("po-vendor").focus();
+}
+function closePoModal() { document.getElementById("po-modal").classList.add("hidden"); }
+
+function addPoLine() {
+  const field = "rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 px-3 py-2 text-xs";
+  const row = document.createElement("div");
+  row.className = "po-line flex items-center gap-2";
+  row.innerHTML = `
+    <input type="text" required maxlength="300" placeholder="Description" aria-label="Description" class="po-desc flex-1 min-w-0 ${field}" />
+    <input type="number" required min="0.01" step="any" value="1" aria-label="Quantity" class="po-qty w-16 ${field}" />
+    <input type="number" required min="0" step="0.01" placeholder="Unit price" aria-label="Unit price" class="po-price w-28 ${field}" />
+    <button type="button" aria-label="Remove item" class="text-slate-400 hover:text-rose-600 text-lg leading-none">&times;</button>`;
+  row.addEventListener("input", updatePoSubtotal);
+  row.querySelector("button").addEventListener("click", () => {
+    if (document.querySelectorAll(".po-line").length > 1) row.remove();
+    updatePoSubtotal();
+  });
+  document.getElementById("po-lines").appendChild(row);
+}
+
+function readPoLines() {
+  return [...document.querySelectorAll(".po-line")].map((row) => ({
+    description: row.querySelector(".po-desc").value,
+    quantity: Number(row.querySelector(".po-qty").value),
+    unit_price: Number(row.querySelector(".po-price").value),
+  }));
+}
+
+function updatePoSubtotal() {
+  const subtotal = readPoLines().reduce((sum, li) => sum + li.quantity * li.unit_price, 0);
+  document.getElementById("po-subtotal").textContent = subtotal.toFixed(2);
+  const total = document.getElementById("po-total");
+  if (!total.dataset.edited) total.value = subtotal ? subtotal.toFixed(2) : "";
+}
+
+async function savePo(event) {
+  event.preventDefault();
+  const res = await fetch("/api/purchase-orders", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      vendor_id: document.getElementById("po-vendor").value,
+      currency: document.getElementById("po-currency").value,
+      po_number: document.getElementById("po-number").value,
+      po_total: Number(document.getElementById("po-total").value),
+      line_items: readPoLines(),
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = document.getElementById("po-error");
+    err.textContent = typeof data.detail === "string" ? data.detail : "Could not create this PO. Check the details and try again.";
+    err.classList.remove("hidden");
+    return;
+  }
+  closePoModal();
+  await loadMasterData();
+  showToast(`${data.po_number} created for ${data.vendor_name}.`);
+}
+
+async function cancelPo(poNumber) {
+  const res = await fetch(`/api/purchase-orders/${encodeURIComponent(poNumber)}/cancel`, { method: "POST" });
+  const data = await res.json().catch(() => ({}));
+  await loadMasterData();
+  showToast(res.ok ? `${poNumber} cancelled.` : data.detail || "Could not cancel this PO.");
+}
+
 async function resetDemo() {
   const res = await fetch("/api/reset-demo", { method: "POST" });
   if (res.ok) {
-    showToast("Demo ledger & PO balances reset. Vendors you added were kept.");
+    showToast("Demo ledger & PO balances reset. Vendors and POs you added were kept.");
     loadDashboard();
     loadMasterData();
   }
@@ -515,6 +597,26 @@ function renderDecisionOutput(run) {
   }
 }
 
+function renderChecklist(r) {
+  const checks = (r.details && r.details.checks) || [];
+  if (!checks.length) return "";
+  return `
+    <details class="mt-2">
+      <summary class="text-[11px] font-semibold text-indigo-700 cursor-pointer">View all ${checks.length} checks</summary>
+      <ul class="mt-1.5 space-y-1">
+        ${checks
+          .map(
+            (c) => `
+          <li class="flex items-start justify-between gap-3 text-[11px]">
+            <span class="${c.ok ? "text-slate-600" : "text-amber-800 font-semibold"}">${c.ok ? "✓" : "⚠ Missing or wrong:"} ${escapeHtml(c.label)}</span>
+            <span class="text-slate-500 shrink-0">${escapeHtml(c.ref)}</span>
+          </li>`
+          )
+          .join("")}
+      </ul>
+    </details>`;
+}
+
 function renderRuleRow(r) {
   const map = {
     PASS: { badge: "bg-emerald-100 text-emerald-800 border-emerald-200", row: "border-slate-100 bg-white" },
@@ -528,6 +630,7 @@ function renderRuleRow(r) {
       <div class="min-w-0 flex-1">
         <div class="text-xs font-bold text-slate-900">${escapeHtml(r.rule_name)}</div>
         <div class="text-xs text-slate-600 mt-0.5 leading-snug">${escapeHtml(r.summary)}</div>
+        ${renderChecklist(r)}
       </div>
     </div>
   `;
@@ -654,7 +757,7 @@ async function openAuditDrawer(runId) {
         : ""
     }
     <div>
-      <h4 class="text-xs font-bold text-slate-900 uppercase tracking-wide mb-2">6-Rule Policy Audit Trail</h4>
+      <h4 class="text-xs font-bold text-slate-900 uppercase tracking-wide mb-2">Policy & Compliance Audit Trail</h4>
       <div class="space-y-2">${(run.rules || []).map(renderRuleRow).join("")}</div>
     </div>
     ${
@@ -682,7 +785,7 @@ async function loadMasterData() {
     .map((po) => {
       const pct = Math.min(100, po.utilization_pct);
       const statusBadge =
-        po.status === "CLOSED"
+        po.status === "CLOSED" || po.status === "CANCELLED"
           ? "bg-slate-100 text-slate-700"
           : po.status === "PARTIALLY_INVOICED"
           ? "bg-indigo-50 text-indigo-700"
@@ -705,7 +808,11 @@ async function loadMasterData() {
             <span class="font-mono-num text-[11px] text-slate-600 w-10 text-right">${po.utilization_pct}%</span>
           </div>
         </td>
-        <td class="py-3 px-4"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${statusBadge}">${po.status}</span></td>
+        <td class="py-3 px-4"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${statusBadge}">${po.status}</span>${
+          po.status === "OPEN" && !po.prior_invoiced
+            ? `<button onclick="cancelPo('${po.po_number}')" class="block mt-1 text-[11px] font-semibold text-slate-500 hover:text-slate-900 underline">Cancel PO</button>`
+            : ""
+        }</td>
       </tr>`;
     })
     .join("");
