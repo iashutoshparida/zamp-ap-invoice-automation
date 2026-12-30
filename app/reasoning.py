@@ -54,7 +54,7 @@ def synthesize_decision(
             action = "Do not schedule payment. Send the drafted rejection notice below to confirm whether this was an accidental re-send."
         else:
             issue_names = ", ".join(r.rule_name for r in all_fails)
-            headline = f"Rejected — {len(all_fails)} Compliance Failure(s)"
+            headline = f"Rejected — {len(all_fails)} Compliance Failure{'s' if len(all_fails) != 1 else ''}"
             plain_reason = (
                 f"Invoice {inv_num} from {vendor_display} ({amt_str}) failed mandatory AP controls ({issue_names}) "
                 f"and cannot enter the payment queue:\n" + "\n".join(reasons_bullets)

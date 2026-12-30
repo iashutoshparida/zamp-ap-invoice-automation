@@ -55,7 +55,7 @@ Open **PO Ledger & Rules → Create PO**. The PO total should include tax. An in
 
 ### Optional: Enable Live Gemini Multimodal OCR
 1. Get a free API key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey).
-2. Either click the top-right **Local Fallback (Add Gemini Key)** button inside the web UI to paste it live, **or** copy `.env.example` to `.env` and set `GEMINI_API_KEY=your_key_here`.
+2. Either click the **Gemini off** button at the top right of the web UI (**AI** on smaller screens) to paste it live, **or** copy `.env.example` to `.env` and set `GEMINI_API_KEY=your_key_here`.
 
 ---
 
@@ -82,10 +82,21 @@ Open **PO Ledger & Rules → Create PO**. The PO total should include tax. An in
 
 ---
 
+## The Interface
+
+Running an invoice sends a courier down a street with five stops, one per pipeline stage. The scene shows real results: the tower lights one window per check, and the traffic light shows the verdict. Times shown are the server's own.
+
+- **Level and trophies** are worked out from your saved runs. Resetting the demo clears them.
+- **Shortcuts:** `1`-`5` run a sample, `U` uploads, `/` searches, `M` turns sound effects on or off (off at first).
+- **Motion** is switched off for anyone whose device asks for reduced motion.
+- **No build step or CDN:** plain HTML, CSS and JavaScript in `static/`. The typeface is Anek Latin by Ek Type (SIL Open Font License, bundled in `static/fonts/`).
+
+---
+
 ## 5-Minute Live Demo Flow
 
-1. **0:00–0:45:** Open **Operations Dashboard** & **PO Ledger & Rules** briefly. Frame the core philosophy: AI extracts messy PDFs, deterministic Python enforces every dollar and policy rule.
-2. **0:45–2:00:** Click **Happy Path — CloudScale**. Show the PDF preview alongside the 5 stages streaming live into `AUTO_APPROVED`, and note `PO-1041` updating to `CLOSED`.
-3. **2:00–3:15:** Click **Edge 2 — Scanned + Missing PO**. Highlight that it is a real rotated image-only scan with no PO printed—show how the engine inferred `PO-1045` (98% confidence) and caught the `+5.8%` unit-price hike on desks, plus the auto-drafted vendor email.
-4. **3:15–4:15:** Click **Edge 1 — Split-PO Overrun** (visual cumulative bar `$6,500 + $4,200 vs $10,000`) or **Edge 3 — Near-Duplicate Bill** (`INV-882-R` vs `INV-882` double-pay catch).
-5. **4:15–5:00:** Switch to **Operations Dashboard** to show updated KPIs (`Spend Protected`) and click any row to open the **Audit Detail Drawer**. Use **Reset Demo** before your live interview to start with a pristine ledger.
+1. **0:00-0:45:** Start on **Live Run**. Frame the core philosophy: AI reads messy PDFs, plain Python enforces every dollar and policy rule.
+2. **0:45-2:00:** Press `1` (**CloudScale**). Watch the five stops, the nine lit windows and the **Approved** stamp, then click **See why** for the PDF, checks and PO budget side by side.
+3. **2:00-3:15:** Press `3` (**Scanned + Missing PO**). It is a real rotated image-only scan with no PO printed. Show how the engine inferred `PO-1045` and caught the `+5.8%` unit-price hike, plus the drafted vendor email. Without a Gemini key, this scan uses bundled demo data.
+4. **3:15-4:15:** Press `2` (**Split-PO Overrun**, with the over-limit budget bar) or `4` (**Near-Duplicate Bill**, `INV-882-R` vs `INV-882`).
+5. **4:15-5:00:** Open **Dashboard** for `Spend protected`, the trophies and the ledger, and click any row for its full audit trail. Use the reset button at the top right before your live interview to start with a clean ledger.

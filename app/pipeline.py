@@ -100,13 +100,14 @@ async def run_invoice_pipeline_stream(
         await asyncio.sleep(0.30)
     stage_timings["stage_3_ms"] = int((time.perf_counter() - t0) * 1000)
     pass_cnt = sum(1 for r in rules if r.status == "PASS")
-    warn_cnt = sum(1 for r in rules if r.status == "WARN")
+    skip_cnt = sum(1 for r in rules if r.details.get("skipped"))
+    warn_cnt = sum(1 for r in rules if r.status == "WARN") - skip_cnt
     fail_cnt = sum(1 for r in rules if r.status == "FAIL")
     yield {
         "event": "stage_complete",
         "stage": 3,
         "duration_ms": stage_timings["stage_3_ms"],
-        "summary": f"{pass_cnt} Passed • {warn_cnt} Flagged • {fail_cnt} Failed",
+        "summary": f"{pass_cnt} Passed • {warn_cnt} Flagged • {fail_cnt} Failed" + (f" • {skip_cnt} Skipped" if skip_cnt else ""),
         "data": [r.model_dump() for r in rules],
     }
 

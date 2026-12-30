@@ -1,5 +1,6 @@
 """FastAPI application serving the live AP Invoice Automation Engine & Web UI."""
 
+import io
 import json
 import re
 import shutil
@@ -7,9 +8,10 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+import pypdfium2
 from fastapi import FastAPI, UploadFile, File, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import config
@@ -57,6 +59,9 @@ SAMPLE_SCENARIOS = [
         "filename": "01_happy_path_cloudscale.pdf",
         "label": "Happy Path — CloudScale",
         "tag": "Clean Digital PDF",
+        "vendor": "CloudScale Infrastructure Inc.",
+        "amount": 12420.00,
+        "currency": "USD",
         "expected": "AUTO_APPROVED",
         "description": "Exact PO-1041 match ($12,420.00 incl. 8% tax), active vendor, zero variance.",
     },
@@ -65,6 +70,9 @@ SAMPLE_SCENARIOS = [
         "filename": "02_edge_split_po_overrun_apex.pdf",
         "label": "Edge 1 — Split-PO Overrun",
         "tag": "Cumulative Limit",
+        "vendor": "Apex Logistics Group",
+        "amount": 4200.00,
+        "currency": "USD",
         "expected": "FLAGGED_FOR_REVIEW",
         "description": "Apex Logistics $4,200 + $6,500 prior = $10,700 vs $10,000 PO-1042 (+7.0% overrun).",
     },
@@ -73,6 +81,9 @@ SAMPLE_SCENARIOS = [
         "filename": "03_edge_scanned_missing_po_price_creep_vanguard.pdf",
         "label": "Edge 2 — Scanned + Missing PO",
         "tag": "Image OCR + Price Creep",
+        "vendor": "Vanguard Office Solutions",
+        "amount": 7860.00,
+        "currency": "USD",
         "expected": "FLAGGED_FOR_REVIEW",
         "description": "Skewed image-only scan, no PO printed, bundled tax, +5.8% unit-price hike on desks.",
     },
@@ -81,6 +92,9 @@ SAMPLE_SCENARIOS = [
         "filename": "04_edge_near_duplicate_meridian.pdf",
         "label": "Edge 3 — Near-Duplicate Bill",
         "tag": "Fraud / Double-Pay",
+        "vendor": "Meridian Data Systems Corp.",
+        "amount": 4850.00,
+        "currency": "USD",
         "expected": "REJECTED",
         "description": "Meridian Data re-sent INV-882 as INV-882-R ($4,850) 4 days after approval.",
     },
@@ -89,6 +103,9 @@ SAMPLE_SCENARIOS = [
         "filename": "05_edge_missing_data_unapproved_novatech.pdf",
         "label": "Edge 4 — Unapproved + Math Error",
         "tag": "Missing Fields + Math",
+        "vendor": "NovaTech Consulting LLC",
+        "amount": 5250.00,
+        "currency": "USD",
         "expected": "REJECTED",
         "description": "Unapproved vendor NovaTech, missing invoice date & PO, +$228 arithmetic error.",
     },
@@ -125,6 +142,36 @@ def get_samples():
         p = config.SAMPLE_DIR / s["filename"]
         available.append({**s, "exists": p.exists(), "preview_url": f"/api/samples/{s['filename']}/pdf"})
     return {"samples": available}
+
+
+def _page_image(pdf_path: Path, page: int) -> Response:
+    """Draw one page as a PNG, so the preview looks the same in every browser, phones included."""
+    try:
+        doc = pypdfium2.PdfDocument(str(pdf_path))
+    except (pypdfium2.PdfiumError, FileNotFoundError):
+        raise HTTPException(status_code=404, detail="No preview is available for this PDF.")
+    try:
+        if not 1 <= page <= len(doc):
+            raise HTTPException(status_code=404, detail="That page does not exist.")
+        pdf_page = doc[page - 1]
+        width, height = pdf_page.get_size()
+        image = pdf_page.render(scale=min(2.5, 1200 / width, 4000 / height)).to_pil()
+        buffer = io.BytesIO()
+        image.save(buffer, "PNG")
+        return Response(buffer.getvalue(), media_type="image/png", headers={"X-Page-Count": str(len(doc))})
+    finally:
+        doc.close()
+
+
+# These two are async on purpose: PDFium is not thread-safe, and the pipeline also uses it on the event loop.
+@app.get("/api/samples/{filename}/pages/{page}")
+async def sample_page(filename: str, page: int):
+    return _page_image(config.SAMPLE_DIR / Path(filename).name, page)
+
+
+@app.get("/api/uploads/{token}/pages/{page}")
+async def uploaded_page(token: str, page: int):
+    return _page_image(config.UPLOAD_DIR / Path(token).name, page)
 
 
 @app.get("/api/samples/{filename}/pdf")
