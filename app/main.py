@@ -1,0 +1,268 @@
+"""FastAPI application serving the live AP Invoice Automation Engine & Web UI."""
+
+import json
+import shutil
+import uuid
+from pathlib import Path
+from typing import Optional
+
+from fastapi import FastAPI, UploadFile, File, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, StreamingResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+
+from app import config
+from app.database import (
+    init_db,
+    list_vendors,
+    list_purchase_orders,
+    list_runs,
+    get_run,
+    apply_human_override,
+    get_dashboard_metrics,
+)
+from app.pipeline import run_invoice_pipeline_stream
+from app.schemas import HumanOverrideRequest, SettingsUpdateRequest
+
+app = FastAPI(
+    title="VeriPay AP — AI Invoice Processing Engine",
+    description="End-to-end automated Accounts Payable invoice processing from PDF to reasoned decision.",
+    version="1.0.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+RUNTIME_SETTINGS = {
+    "gemini_api_key": config.GEMINI_API_KEY,
+    "gemini_model": config.GEMINI_MODEL,
+}
+
+SAMPLE_SCENARIOS = [
+    {
+        "id": "01_happy_path",
+        "filename": "01_happy_path_cloudscale.pdf",
+        "label": "Happy Path — CloudScale",
+        "tag": "Clean Digital PDF",
+        "expected": "AUTO_APPROVED",
+        "description": "Exact PO-1041 match ($12,420.00 incl. 8% tax), active vendor, zero variance.",
+    },
+    {
+        "id": "02_split_po_overrun",
+        "filename": "02_edge_split_po_overrun_apex.pdf",
+        "label": "Edge 1 — Split-PO Overrun",
+        "tag": "Cumulative Limit",
+        "expected": "FLAGGED_FOR_REVIEW",
+        "description": "Apex Logistics $4,200 + $6,500 prior = $10,700 vs $10,000 PO-1042 (+7.0% overrun).",
+    },
+    {
+        "id": "03_scanned_price_creep",
+        "filename": "03_edge_scanned_missing_po_price_creep_vanguard.pdf",
+        "label": "Edge 2 — Scanned + Missing PO",
+        "tag": "Image OCR + Price Creep",
+        "expected": "FLAGGED_FOR_REVIEW",
+        "description": "Skewed image-only scan, no PO printed, bundled tax, +5.8% unit-price hike on desks.",
+    },
+    {
+        "id": "04_near_duplicate",
+        "filename": "04_edge_near_duplicate_meridian.pdf",
+        "label": "Edge 3 — Near-Duplicate Bill",
+        "tag": "Fraud / Double-Pay",
+        "expected": "REJECTED",
+        "description": "Meridian Data re-sent INV-882 as INV-882-R ($4,850) 4 days after approval.",
+    },
+    {
+        "id": "05_unapproved_missing",
+        "filename": "05_edge_missing_data_unapproved_novatech.pdf",
+        "label": "Edge 4 — Unapproved + Math Error",
+        "tag": "Missing Fields + Math",
+        "expected": "REJECTED",
+        "description": "Unapproved vendor NovaTech, missing invoice date & PO, +$228 arithmetic error.",
+    },
+]
+
+
+@app.on_event("startup")
+def startup_event():
+    init_db(force_reset=False)
+
+
+app.mount("/static", StaticFiles(directory=str(config.STATIC_DIR)), name="static")
+
+
+@app.get("/", response_class=HTMLResponse)
+def serve_index():
+    index_path = config.STATIC_DIR / "index.html"
+    return HTMLResponse(index_path.read_text(encoding="utf-8"))
+
+
+@app.get("/api/health")
+def health():
+    return {
+        "status": "ok",
+        "gemini_configured": bool(RUNTIME_SETTINGS["gemini_api_key"]),
+        "gemini_model": RUNTIME_SETTINGS["gemini_model"],
+    }
+
+
+@app.get("/api/samples")
+def get_samples():
+    available = []
+    for s in SAMPLE_SCENARIOS:
+        p = config.SAMPLE_DIR / s["filename"]
+        available.append({**s, "exists": p.exists(), "preview_url": f"/api/samples/{s['filename']}/pdf"})
+    return {"samples": available}
+
+
+@app.get("/api/samples/{filename}/pdf")
+def preview_sample_pdf(filename: str):
+    safe_name = Path(filename).name
+    p = config.SAMPLE_DIR / safe_name
+    if not p.exists():
+        raise HTTPException(status_code=404, detail="Sample PDF not found")
+    return FileResponse(str(p), media_type="application/pdf")
+
+
+@app.post("/api/upload")
+async def upload_pdf(file: UploadFile = File(...)):
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Only PDF files are supported.")
+    token = f"{uuid.uuid4().hex[:10]}_{Path(file.filename).name}"
+    dest = config.UPLOAD_DIR / token
+    with dest.open("wb") as f:
+        shutil.copyfileobj(file.file, f)
+    return {
+        "file_token": token,
+        "filename": file.filename,
+        "preview_url": f"/api/uploads/{token}/pdf",
+    }
+
+
+@app.get("/api/uploads/{token}/pdf")
+def preview_uploaded_pdf(token: str):
+    safe_token = Path(token).name
+    p = config.UPLOAD_DIR / safe_token
+    if not p.exists():
+        raise HTTPException(status_code=404, detail="Uploaded PDF not found")
+    return FileResponse(str(p), media_type="application/pdf")
+
+
+@app.get("/api/runs/{run_id}/pdf")
+def preview_run_pdf(run_id: str):
+    run = get_run(run_id)
+    if not run or not run.get("file_path"):
+        raise HTTPException(status_code=404, detail="No PDF archived for this run")
+    p = Path(run["file_path"])
+    if not p.exists():
+        raise HTTPException(status_code=404, detail="PDF file not found on disk")
+    return FileResponse(str(p), media_type="application/pdf")
+
+
+@app.get("/api/process/stream")
+async def stream_process_invoice(
+    sample_filename: Optional[str] = Query(default=None),
+    upload_token: Optional[str] = Query(default=None),
+):
+    if sample_filename:
+        safe = Path(sample_filename).name
+        pdf_path = config.SAMPLE_DIR / safe
+        original_name = safe
+    elif upload_token:
+        safe = Path(upload_token).name
+        pdf_path = config.UPLOAD_DIR / safe
+        original_name = safe.split("_", 1)[1] if "_" in safe else safe
+    else:
+        raise HTTPException(status_code=400, detail="Provide either sample_filename or upload_token.")
+
+    if not pdf_path.exists():
+        raise HTTPException(status_code=404, detail=f"Invoice PDF not found: {original_name}")
+
+    async def event_generator():
+        async for evt in run_invoice_pipeline_stream(
+            pdf_path=pdf_path,
+            original_filename=original_name,
+            api_key_override=RUNTIME_SETTINGS["gemini_api_key"],
+            model_override=RUNTIME_SETTINGS["gemini_model"],
+            visual_pacing=True,
+        ):
+            yield f"data: {json.dumps(evt)}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.get("/api/dashboard")
+def get_dashboard(
+    status: Optional[str] = Query(default="ALL"),
+    search: Optional[str] = Query(default=None),
+):
+    return {
+        "metrics": get_dashboard_metrics(),
+        "runs": list_runs(status_filter=status, search=search),
+    }
+
+
+@app.get("/api/runs/{run_id}")
+def get_run_detail(run_id: str):
+    run = get_run(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    return run
+
+
+@app.post("/api/runs/{run_id}/override")
+def override_run(run_id: str, req: HumanOverrideRequest):
+    if req.action not in ("APPROVED_BY_HUMAN", "REJECTED_BY_HUMAN"):
+        raise HTTPException(status_code=400, detail="Invalid action")
+    updated = apply_human_override(run_id, req.action, req.reviewer_name, req.note)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Run not found")
+    return updated
+
+
+@app.get("/api/master-data")
+def get_master_data():
+    return {
+        "vendors": list_vendors(),
+        "purchase_orders": list_purchase_orders(),
+        "policy_config": config.POLICY_CONFIG,
+        "assumptions": config.POLICY_ASSUMPTIONS,
+    }
+
+
+@app.get("/api/settings")
+def get_settings():
+    key = RUNTIME_SETTINGS["gemini_api_key"]
+    masked = f"{key[:6]}...{key[-4:]}" if len(key) > 12 else ("SET" if key else "")
+    return {
+        "gemini_configured": bool(key),
+        "gemini_key_masked": masked,
+        "gemini_model": RUNTIME_SETTINGS["gemini_model"],
+    }
+
+
+@app.post("/api/settings")
+def update_settings(req: SettingsUpdateRequest):
+    if req.gemini_api_key is not None:
+        RUNTIME_SETTINGS["gemini_api_key"] = req.gemini_api_key.strip()
+    if req.gemini_model:
+        RUNTIME_SETTINGS["gemini_model"] = req.gemini_model.strip()
+    return get_settings()
+
+
+@app.post("/api/reset-demo")
+def reset_demo_state():
+    init_db(force_reset=True)
+    return {"status": "reset", "message": "Demo ledger, PO balances, and run history reset to clean state."}
