@@ -41,6 +41,9 @@ chmod +x start.sh
 
 Open **http://localhost:8000** in your browser.
 
+### Adding Approved Vendors
+Open **PO Ledger & Rules → Approved Vendor Master → Add vendor**, or use the **Add … to approved vendors** button on a flagged invoice. Vendors can be deactivated from the same list, and vendors you add survive **Reset Demo**.
+
 ### Optional: Enable Live Gemini Multimodal OCR
 1. Get a free API key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey).
 2. Either click the top-right **Local Fallback (Add Gemini Key)** button inside the web UI to paste it live, **or** copy `.env.example` to `.env` and set `GEMINI_API_KEY=your_key_here`.

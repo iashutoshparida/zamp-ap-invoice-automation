@@ -7,6 +7,9 @@ from typing import List, Dict, Any, Optional
 from app.config import DB_PATH
 
 
+SEED_VENDOR_IDS = ("V-1001", "V-1002", "V-1003", "V-1004", "V-1005")
+
+
 def get_connection() -> sqlite3.Connection:
     conn = sqlite3.connect(str(DB_PATH))
     conn.row_factory = sqlite3.Row
@@ -17,7 +20,15 @@ def init_db(force_reset: bool = False) -> None:
     conn = get_connection()
     cur = conn.cursor()
 
+    added_vendors: List[Any] = []
     if force_reset:
+        # Vendors a user added are kept, so resetting the demo does not undo their onboarding.
+        if cur.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vendors'").fetchone():
+            added_vendors = [tuple(r) for r in cur.execute(
+                "SELECT vendor_id, name, tax_id, payment_terms, email, status FROM vendors "
+                f"WHERE vendor_id NOT IN ({','.join('?' * len(SEED_VENDOR_IDS))})",
+                SEED_VENDOR_IDS,
+            ).fetchall()]
         cur.executescript("""
             DROP TABLE IF EXISTS runs;
             DROP TABLE IF EXISTS purchase_orders;
@@ -81,6 +92,12 @@ def init_db(force_reset: bool = False) -> None:
     cur.execute("SELECT COUNT(*) as cnt FROM vendors")
     if cur.fetchone()["cnt"] == 0:
         _seed_master_data(conn)
+    if added_vendors:
+        cur.executemany(
+            "INSERT INTO vendors (vendor_id, name, tax_id, payment_terms, email, status) VALUES (?, ?, ?, ?, ?, ?)",
+            added_vendors,
+        )
+        conn.commit()
 
     conn.close()
 
@@ -331,6 +348,34 @@ def list_vendors() -> List[Dict[str, Any]]:
     rows = conn.execute("SELECT * FROM vendors ORDER BY vendor_id").fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+
+def get_vendor(vendor_id: str) -> Optional[Dict[str, Any]]:
+    conn = get_connection()
+    row = conn.execute("SELECT * FROM vendors WHERE vendor_id = ?", (vendor_id,)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def add_vendor(name: str, tax_id: str, payment_terms: str, email: str) -> Dict[str, Any]:
+    conn = get_connection()
+    last = conn.execute("SELECT MAX(CAST(SUBSTR(vendor_id, 3) AS INTEGER)) AS n FROM vendors").fetchone()["n"]
+    vendor_id = f"V-{(last or 1000) + 1}"
+    conn.execute(
+        "INSERT INTO vendors (vendor_id, name, tax_id, payment_terms, email, status) VALUES (?, ?, ?, ?, ?, 'ACTIVE')",
+        (vendor_id, name, tax_id, payment_terms, email),
+    )
+    conn.commit()
+    conn.close()
+    return get_vendor(vendor_id)
+
+
+def set_vendor_status(vendor_id: str, status: str) -> Optional[Dict[str, Any]]:
+    conn = get_connection()
+    conn.execute("UPDATE vendors SET status = ? WHERE vendor_id = ?", (status, vendor_id))
+    conn.commit()
+    conn.close()
+    return get_vendor(vendor_id)
 
 
 def list_purchase_orders() -> List[Dict[str, Any]]:

@@ -80,6 +80,17 @@ class HumanOverrideRequest(BaseModel):
     note: str = ""
 
 
+class VendorCreateRequest(BaseModel):
+    name: str = Field(max_length=200)
+    tax_id: str = Field(default="", max_length=50)
+    payment_terms: str = Field(default="Net 30", max_length=50)
+    email: str = Field(default="", max_length=200)
+
+
+class VendorStatusRequest(BaseModel):
+    status: str  # ACTIVE | INACTIVE
+
+
 class SettingsUpdateRequest(BaseModel):
     gemini_api_key: Optional[str] = None
     gemini_model: Optional[str] = None

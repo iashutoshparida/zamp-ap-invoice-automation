@@ -88,10 +88,62 @@ async function saveSettings() {
   }
 }
 
+function openVendorModal(name = "") {
+  document.getElementById("vendor-name").value = name;
+  document.getElementById("vendor-email").value = "";
+  document.getElementById("vendor-tax-id").value = "";
+  document.getElementById("vendor-terms").value = "Net 30";
+  document.getElementById("vendor-error").classList.add("hidden");
+  document.getElementById("vendor-modal").classList.remove("hidden");
+  document.getElementById("vendor-name").focus();
+}
+function closeVendorModal() { document.getElementById("vendor-modal").classList.add("hidden"); }
+
+async function saveVendor(event) {
+  event.preventDefault();
+  const res = await fetch("/api/vendors", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: document.getElementById("vendor-name").value,
+      email: document.getElementById("vendor-email").value,
+      tax_id: document.getElementById("vendor-tax-id").value,
+      payment_terms: document.getElementById("vendor-terms").value,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = document.getElementById("vendor-error");
+    err.textContent = typeof data.detail === "string" ? data.detail : "Could not add this vendor. Check the details and try again.";
+    err.classList.remove("hidden");
+    return;
+  }
+  closeVendorModal();
+  const addBtn = document.getElementById("add-vendor-from-run");
+  if (addBtn) addBtn.remove();
+  await loadMasterData();
+  showToast(`${data.name} added as ${data.vendor_id}. This applies to invoices processed from now on.`);
+}
+
+async function setVendorStatus(vendorId, status) {
+  const res = await fetch(`/api/vendors/${encodeURIComponent(vendorId)}/status`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status }),
+  });
+  if (!res.ok) {
+    showToast("Could not update this vendor.");
+    return;
+  }
+  const vendor = await res.json();
+  await loadMasterData();
+  showToast(`${vendor.name} is now ${status === "ACTIVE" ? "active" : "deactivated"}.`);
+}
+
 async function resetDemo() {
   const res = await fetch("/api/reset-demo", { method: "POST" });
   if (res.ok) {
-    showToast("Demo ledger & PO balances reset to clean state.");
+    showToast("Demo ledger & PO balances reset. Vendors you added were kept.");
     loadDashboard();
     loadMasterData();
   }
@@ -319,6 +371,13 @@ function renderDecisionOutput(run) {
       </div>`
       : "";
 
+  const unknownVendor =
+    match.vendor && !match.vendor.matched && ext.vendor_name && d.decision === "FLAGGED_FOR_REVIEW";
+  const addVendorHtml = unknownVendor
+    ? `<button id="add-vendor-from-run" onclick="openVendorModal(currentRunData.extracted.vendor_name)"
+        class="mt-3 px-3 py-1.5 rounded-lg text-xs font-semibold border border-indigo-300 bg-white text-indigo-700 hover:bg-indigo-50 transition">Add ${escapeHtml(ext.vendor_name)} to approved vendors</button>`
+    : "";
+
   const banner = document.getElementById("decision-banner");
   banner.className = `rounded-2xl border p-5 shadow-sm ${styles.wrap}`;
   banner.innerHTML = `
@@ -337,6 +396,7 @@ function renderDecisionOutput(run) {
     <div class="mt-3 p-3 rounded-xl bg-white/75 border border-black/5 text-xs text-slate-800">
       <span class="font-bold text-slate-900">Recommended Next Step:</span> ${escapeHtml(d.recommended_action)}
     </div>
+    ${addVendorHtml}
     ${overrideHtml}
   `;
 
@@ -656,10 +716,14 @@ async function loadMasterData() {
     <div class="p-4 flex items-center justify-between gap-3">
       <div>
         <div class="text-xs font-bold text-slate-900">${escapeHtml(v.name)}</div>
-        <div class="text-[11px] text-slate-500 font-mono-num mt-0.5">${v.vendor_id} • Tax ID: ${v.tax_id} • ${v.payment_terms}</div>
-        <div class="text-[11px] text-slate-400">${v.email}</div>
+        <div class="text-[11px] text-slate-500 font-mono-num mt-0.5">${v.vendor_id} • Tax ID: ${escapeHtml(v.tax_id || "—")} • ${escapeHtml(v.payment_terms)}</div>
+        <div class="text-[11px] text-slate-400">${escapeHtml(v.email || "No billing email")}</div>
       </div>
-      <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">${v.status}</span>
+      <div class="flex flex-col items-end gap-1.5 shrink-0">
+        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold border ${v.status === "ACTIVE" ? "bg-emerald-50 text-emerald-700 border-emerald-200" : "bg-slate-100 text-slate-600 border-slate-200"}">${v.status}</span>
+        <button onclick="setVendorStatus('${v.vendor_id}', '${v.status === "ACTIVE" ? "INACTIVE" : "ACTIVE"}')"
+          class="text-[11px] font-semibold text-slate-500 hover:text-slate-900 underline">${v.status === "ACTIVE" ? "Deactivate" : "Reactivate"}</button>
+      </div>
     </div>
   `
     )

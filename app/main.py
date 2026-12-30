@@ -20,9 +20,12 @@ from app.database import (
     get_run,
     apply_human_override,
     get_dashboard_metrics,
+    add_vendor,
+    set_vendor_status,
 )
+from app.matching import normalize_company_name
 from app.pipeline import run_invoice_pipeline_stream
-from app.schemas import HumanOverrideRequest, SettingsUpdateRequest
+from app.schemas import HumanOverrideRequest, SettingsUpdateRequest, VendorCreateRequest, VendorStatusRequest
 
 app = FastAPI(
     title="VeriPay AP — AI Invoice Processing Engine",
@@ -240,6 +243,28 @@ def get_master_data():
         "policy_config": config.POLICY_CONFIG,
         "assumptions": config.POLICY_ASSUMPTIONS,
     }
+
+
+@app.post("/api/vendors", status_code=201)
+def create_vendor(req: VendorCreateRequest):
+    name = " ".join(req.name.split())
+    normalized = normalize_company_name(name)
+    if not normalized:
+        raise HTTPException(status_code=400, detail="Enter the vendor's name as it appears on their invoices.")
+    for v in list_vendors():
+        if normalize_company_name(v["name"]) == normalized:
+            raise HTTPException(status_code=409, detail=f"{v['name']} is already listed as {v['vendor_id']} ({v['status']}).")
+    return add_vendor(name, req.tax_id.strip(), req.payment_terms.strip() or "Net 30", req.email.strip())
+
+
+@app.post("/api/vendors/{vendor_id}/status")
+def update_vendor_status(vendor_id: str, req: VendorStatusRequest):
+    if req.status not in ("ACTIVE", "INACTIVE"):
+        raise HTTPException(status_code=400, detail="Status must be ACTIVE or INACTIVE.")
+    updated = set_vendor_status(vendor_id, req.status)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Vendor not found")
+    return updated
 
 
 @app.get("/api/settings")
