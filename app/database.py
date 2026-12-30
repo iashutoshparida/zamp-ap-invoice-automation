@@ -465,7 +465,8 @@ def apply_human_override(run_id: str, action: str, reviewer_name: str, note: str
     if action == "APPROVED_BY_HUMAN" and run["final_status"] not in ("AUTO_APPROVED", "APPROVED_BY_HUMAN"):
         po_num = run.get("po_number")
         amt = run.get("total_amount") or 0.0
-        if po_num and amt > 0:
+        po = get_purchase_order(po_num) if po_num else None
+        if po and amt > 0 and po["currency"] == (run.get("currency") or "USD"):
             update_po_invoiced_amount(po_num, amt)
 
     return get_run(run_id)
@@ -477,12 +478,15 @@ def get_dashboard_metrics() -> Dict[str, Any]:
     auto_approved = sum(1 for r in runs if r["decision"] == "AUTO_APPROVED")
     flagged = sum(1 for r in runs if r["decision"] == "FLAGGED_FOR_REVIEW")
     rejected = sum(1 for r in runs if r["decision"] == "REJECTED")
-    value_protected = sum(
-        (r.get("total_amount") or 0.0)
-        for r in runs
-        if r["decision"] in ("FLAGGED_FOR_REVIEW", "REJECTED")
-    )
-    total_value = sum((r.get("total_amount") or 0.0) for r in runs)
+    # Amounts in different currencies are never added together.
+    value_protected: Dict[str, float] = {}
+    total_value: Dict[str, float] = {}
+    for r in runs:
+        code = r.get("currency") or "USD"
+        amount = r.get("total_amount") or 0.0
+        total_value[code] = round(total_value.get(code, 0.0) + amount, 2)
+        if r["decision"] in ("FLAGGED_FOR_REVIEW", "REJECTED"):
+            value_protected[code] = round(value_protected.get(code, 0.0) + amount, 2)
     avg_ms = int(sum(r.get("processing_time_ms", 0) for r in runs) / total) if total else 0
     return {
         "total_processed": total,
@@ -490,8 +494,8 @@ def get_dashboard_metrics() -> Dict[str, Any]:
         "flagged_count": flagged,
         "rejected_count": rejected,
         "auto_approval_rate_pct": round((auto_approved / total) * 100.0, 1) if total else 0.0,
-        "value_protected_usd": round(value_protected, 2),
-        "total_value_processed_usd": round(total_value, 2),
+        "value_protected_by_currency": value_protected,
+        "total_value_processed_by_currency": total_value,
         "avg_processing_ms": avg_ms,
     }
 

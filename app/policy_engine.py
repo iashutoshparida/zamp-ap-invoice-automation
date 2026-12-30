@@ -7,6 +7,7 @@ from typing import List, Dict, Any, Optional
 
 from app.config import POLICY_CONFIG
 from app.database import list_runs
+from app.money import format_money
 from app.schemas import (
     ExtractedInvoice,
     VendorMatchResult,
@@ -62,11 +63,12 @@ def _rule_approved_vendor(
             },
         )
 
+    # A known vendor that was deactivated is blocked; an unknown one needs a person to onboard or refuse it.
     return RuleEvaluation(
         rule_id="R1_VENDOR",
         rule_name="Approved Vendor Check",
         status="FAIL",
-        severity="BLOCKING",
+        severity="BLOCKING" if vendor_match.matched else "REVIEW",
         summary=f"Vendor '{extracted.vendor_name or 'Unknown'}' is NOT in the approved active vendor master list.",
         details={
             "extracted_vendor": extracted.vendor_name,
@@ -122,6 +124,7 @@ def _rule_mandatory_fields(extracted: ExtractedInvoice) -> RuleEvaluation:
 def _rule_duplicate_detection(
     extracted: ExtractedInvoice, vendor_match: VendorMatchResult
 ) -> RuleEvaluation:
+    cur = extracted.currency
     past_runs = list_runs()
     cur_inv = (extracted.invoice_number or "").strip().upper()
     cur_stem = _normalize_inv_stem(cur_inv)
@@ -182,7 +185,7 @@ def _rule_duplicate_detection(
                 severity="BLOCKING",
                 summary=(
                     f"Near-duplicate double billing detected: '{cur_inv}' matches prior invoice "
-                    f"'{prev_inv}' (${prev_amt:,.2f}, processed {r['created_at'][:10]}, {r['run_id']}) "
+                    f"'{prev_inv}' ({format_money(prev_amt, cur)}, processed {r['created_at'][:10]}, {r['run_id']}) "
                     f"with identical vendor and amount."
                 ),
                 details={
@@ -215,7 +218,7 @@ def _rule_po_matching(
             rule_name="Purchase Order Match",
             status="PASS",
             severity="INFO",
-            summary=f"Explicitly matched {po_match.po_number} (PO ceiling: ${po_match.po_total:,.2f}).",
+            summary=f"Explicitly matched {po_match.po_number} (PO ceiling: {format_money(po_match.po_total, po_match.po_currency)}).",
             details={
                 "po_number": po_match.po_number,
                 "match_method": "explicit",
@@ -245,13 +248,15 @@ def _rule_po_matching(
         rule_id="R4_PO_MATCH",
         rule_name="Purchase Order Match",
         status="FAIL",
-        severity="BLOCKING",
+        # Citing a PO that does not exist is blocked; simply having no PO goes to a person.
+        severity="BLOCKING" if extracted.po_number else "REVIEW",
         summary=po_match.notes or "No matching Purchase Order found in procurement system.",
         details={"extracted_po": extracted.po_number, "match_method": "none"},
     )
 
 
 def _rule_arithmetic_integrity(extracted: ExtractedInvoice) -> RuleEvaluation:
+    cur = extracted.currency
     if extracted.total_amount is None:
         return RuleEvaluation(
             rule_id="R5_ARITHMETIC",
@@ -260,6 +265,16 @@ def _rule_arithmetic_integrity(extracted: ExtractedInvoice) -> RuleEvaluation:
             severity="BLOCKING",
             summary="Cannot verify arithmetic because invoice grand total is missing.",
             details={},
+        )
+
+    if not extracted.line_items and extracted.subtotal is None:
+        return RuleEvaluation(
+            rule_id="R5_ARITHMETIC",
+            rule_name="Arithmetic & Tax Integrity",
+            status="WARN",
+            severity="REVIEW",
+            summary=f"Could not verify the {format_money(extracted.total_amount, cur)} total: no line items or subtotal were readable.",
+            details={"printed_total": extracted.total_amount},
         )
 
     line_sum = round(sum(li.amount for li in extracted.line_items), 2) if extracted.line_items else None
@@ -285,9 +300,9 @@ def _rule_arithmetic_integrity(extracted: ExtractedInvoice) -> RuleEvaluation:
             status="FAIL",
             severity="BLOCKING",
             summary=(
-                f"Arithmetic mismatch: printed total is ${extracted.total_amount:,.2f}, "
-                f"but subtotal (${printed_subtotal or 0:,.2f}) + tax (${tax:,.2f}) = ${expected_total:,.2f} "
-                f"(discrepancy: ${diff:+,.2f})."
+                f"Arithmetic mismatch: printed total is {format_money(extracted.total_amount, cur)}, "
+                f"but subtotal ({format_money(printed_subtotal or 0, cur)}) + tax ({format_money(tax, cur)}) = {format_money(expected_total, cur)} "
+                f"(discrepancy: {format_money(diff, cur, signed=True)})."
             ),
             details={
                 "line_sum": line_sum,
@@ -300,13 +315,13 @@ def _rule_arithmetic_integrity(extracted: ExtractedInvoice) -> RuleEvaluation:
             },
         )
 
-    tax_note = "tax bundled in line prices" if extracted.tax_embedded else f"tax ${tax:,.2f}"
+    tax_note = "tax bundled in line prices" if extracted.tax_embedded else f"tax {format_money(tax, cur)}"
     return RuleEvaluation(
         rule_id="R5_ARITHMETIC",
         rule_name="Arithmetic & Tax Integrity",
         status="PASS",
         severity="INFO",
-        summary=f"Deterministic math verified: line items + {tax_note} = ${extracted.total_amount:,.2f}.",
+        summary=f"Deterministic math verified: line items + {tax_note} = {format_money(extracted.total_amount, cur)}.",
         details={
             "line_sum": line_sum,
             "tax_amount": tax,
@@ -323,10 +338,25 @@ def _rule_po_balance_and_tolerance(
         return RuleEvaluation(
             rule_id="R6_TOLERANCE",
             rule_name="PO Balance, Split-Billing & Price Tolerance",
-            status="FAIL" if not po_match.matched else "WARN",
+            status="WARN",
             severity="REVIEW",
-            summary="Skipped PO tolerance validation because no valid Purchase Order was matched.",
-            details={},
+            summary=(
+                "Skipped PO tolerance validation because no valid Purchase Order was matched."
+                if not po_match.matched
+                else "Skipped PO tolerance validation because the invoice total is missing."
+            ),
+            details={"skipped": True},
+        )
+
+    cur = extracted.currency
+    if cur != po_match.po_currency:
+        return RuleEvaluation(
+            rule_id="R6_TOLERANCE",
+            rule_name="PO Balance, Split-Billing & Price Tolerance",
+            status="WARN",
+            severity="REVIEW",
+            summary=f"Invoice is in {cur} but {po_match.po_number} is in {po_match.po_currency}; amounts cannot be compared automatically.",
+            details={"currency_mismatch": True},
         )
 
     prior = round(po_match.prior_invoiced, 2)
@@ -356,21 +386,21 @@ def _rule_po_balance_and_tolerance(
     if overage_usd > max_allowed_overage:
         if prior > 0:
             summary = (
-                f"Split-PO Overrun: Prior invoiced ${prior:,.2f} + current ${current:,.2f} = "
-                f"${cumulative:,.2f} vs. {po_match.po_number} ceiling of ${po_total:,.2f} "
-                f"(+${overage_usd:,.2f} / +{overage_pct:.1f}% over limit, exceeds ±{POLICY_CONFIG['po_tolerance_pct']}% / ${POLICY_CONFIG['po_tolerance_abs']:.0f} tolerance)."
+                f"Split-PO Overrun: Prior invoiced {format_money(prior, cur)} + current {format_money(current, cur)} = "
+                f"{format_money(cumulative, cur)} vs. {po_match.po_number} ceiling of {format_money(po_total, cur)} "
+                f"(+{format_money(overage_usd, cur)} / +{overage_pct:.1f}% over limit, exceeds ±{POLICY_CONFIG['po_tolerance_pct']}% / ${POLICY_CONFIG['po_tolerance_abs']:.0f} tolerance)."
             )
         elif price_variances:
             top = price_variances[0]
             summary = (
-                f"Price Creep & PO Overrun: Total ${current:,.2f} exceeds {po_match.po_number} (${po_total:,.2f}) by "
-                f"+${overage_usd:,.2f} (+{overage_pct:.1f}%). '{top['description']}' billed at "
-                f"${top['invoice_unit_price']:,.2f} vs. PO rate ${top['po_unit_price']:,.2f} (+{top['variance_pct']:.1f}%)."
+                f"Price Creep & PO Overrun: Total {format_money(current, cur)} exceeds {po_match.po_number} ({format_money(po_total, cur)}) by "
+                f"+{format_money(overage_usd, cur)} (+{overage_pct:.1f}%). '{top['description']}' billed at "
+                f"{format_money(top['invoice_unit_price'], cur)} vs. PO rate {format_money(top['po_unit_price'], cur)} (+{top['variance_pct']:.1f}%)."
             )
         else:
             summary = (
-                f"Exceeds PO ceiling by +${overage_usd:,.2f} (+{overage_pct:.1f}%), above policy tolerance "
-                f"(max +${max_allowed_overage:,.2f})."
+                f"Exceeds PO ceiling by +{format_money(overage_usd, cur)} (+{overage_pct:.1f}%), above policy tolerance "
+                f"(max +{format_money(max_allowed_overage, cur)})."
             )
         return RuleEvaluation(
             rule_id="R6_TOLERANCE",
@@ -390,7 +420,7 @@ def _rule_po_balance_and_tolerance(
             severity="REVIEW",
             summary=(
                 f"Unit-price variance detected on '{top['description']}': billed at "
-                f"${top['invoice_unit_price']:,.2f} vs. contracted ${top['po_unit_price']:,.2f} (+{top['variance_pct']:.1f}%)."
+                f"{format_money(top['invoice_unit_price'], cur)} vs. contracted {format_money(top['po_unit_price'], cur)} (+{top['variance_pct']:.1f}%)."
             ),
             details=details,
         )
@@ -402,19 +432,19 @@ def _rule_po_balance_and_tolerance(
             status="PASS",
             severity="INFO",
             summary=(
-                f"Minor overage of +${overage_usd:,.2f} (+{overage_pct:.2f}%) is within policy auto-approve tolerance "
-                f"(≤ ${max_allowed_overage:,.2f})."
+                f"Minor overage of +{format_money(overage_usd, cur)} (+{overage_pct:.2f}%) is within policy auto-approve tolerance "
+                f"(≤ {format_money(max_allowed_overage, cur)})."
             ),
             details=details,
         )
 
-    split_label = f"Split-PO cumulative ${cumulative:,.2f}" if prior > 0 else f"${current:,.2f}"
+    split_label = f"Split-PO cumulative {format_money(cumulative, cur)}" if prior > 0 else f"{format_money(current, cur)}"
     return RuleEvaluation(
         rule_id="R6_TOLERANCE",
         rule_name="PO Balance, Split-Billing & Price Tolerance",
         status="PASS",
         severity="INFO",
-        summary=f"Within PO budget: {split_label} / ${po_total:,.2f} ({utilization_pct:.1f}% PO utilization).",
+        summary=f"Within PO budget: {split_label} / {format_money(po_total, cur)} ({utilization_pct:.1f}% PO utilization).",
         details=details,
     )
 

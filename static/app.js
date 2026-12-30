@@ -356,8 +356,8 @@ function renderDecisionOutput(run) {
           <p class="text-xs text-slate-500">Match type: <strong class="text-slate-700">${poMatch.match_method.toUpperCase()}</strong>${poMatch.match_method === "inferred" ? ` (${Math.round(poMatch.match_confidence * 100)}% confidence)` : ""}</p>
         </div>
         <div class="text-right font-mono-num">
-          <div class="text-sm font-bold ${isOver ? "text-rose-600" : "text-slate-900"}">${formatMoney(td.cumulative_total)} / ${formatMoney(td.po_total)}</div>
-          <div class="text-[11px] ${isOver ? "text-rose-600 font-semibold" : "text-emerald-700"}">${td.utilization_pct}% utilized ${td.overage_usd > 0 ? `(+${formatMoney(td.overage_usd)} / +${td.overage_pct}%)` : ""}</div>
+          <div class="text-sm font-bold ${isOver ? "text-rose-600" : "text-slate-900"}">${formatMoney(td.cumulative_total, poMatch.po_currency)} / ${formatMoney(td.po_total, poMatch.po_currency)}</div>
+          <div class="text-[11px] ${isOver ? "text-rose-600 font-semibold" : "text-emerald-700"}">${td.utilization_pct}% utilized ${td.overage_usd > 0 ? `(+${formatMoney(td.overage_usd, poMatch.po_currency)} / +${td.overage_pct}%)` : ""}</div>
         </div>
       </div>
       <div class="w-full h-3.5 bg-slate-100 rounded-full overflow-hidden flex border border-slate-200">
@@ -366,10 +366,10 @@ function renderDecisionOutput(run) {
       </div>
       <div class="flex flex-wrap items-center justify-between gap-2 mt-2 text-[11px] text-slate-600 font-mono-num">
         <div class="flex items-center gap-4">
-          <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-slate-500 inline-block"></span> Prior Invoiced: ${formatMoney(td.prior_invoiced)}</span>
-          <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm ${isOver ? "bg-rose-500" : "bg-emerald-500"} inline-block"></span> This Invoice: ${formatMoney(td.current_invoice)}</span>
+          <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-slate-500 inline-block"></span> Prior Invoiced: ${formatMoney(td.prior_invoiced, poMatch.po_currency)}</span>
+          <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm ${isOver ? "bg-rose-500" : "bg-emerald-500"} inline-block"></span> This Invoice: ${formatMoney(td.current_invoice, poMatch.po_currency)}</span>
         </div>
-        <span>Policy Tolerance Ceiling: +${formatMoney(td.max_allowed_overage_usd)}</span>
+        <span>Policy Tolerance Ceiling: +${formatMoney(td.max_allowed_overage_usd, poMatch.po_currency)}</span>
       </div>
     `;
   } else {
@@ -382,8 +382,8 @@ function renderDecisionOutput(run) {
     ["Invoice Number", ext.invoice_number || "MISSING", !ext.invoice_number],
     ["Invoice Date", ext.invoice_date || "MISSING", !ext.invoice_date],
     ["PO Reference", ext.po_number || (poMatch.matched ? `${poMatch.po_number} (Inferred)` : "MISSING"), !ext.po_number && !poMatch.matched],
-    ["Subtotal / Tax", `${formatMoney(ext.subtotal)} / ${ext.tax_embedded ? "Bundled" : formatMoney(ext.tax_amount)}`, false],
-    ["Printed Grand Total", formatMoney(ext.total_amount), ext.total_amount == null],
+    ["Subtotal / Tax", `${formatMoney(ext.subtotal, ext.currency)} / ${ext.tax_embedded ? "Bundled" : formatMoney(ext.tax_amount, ext.currency)}`, false],
+    ["Printed Grand Total", formatMoney(ext.total_amount, ext.currency), ext.total_amount == null],
   ];
   document.getElementById("extracted-summary-grid").innerHTML = fields
     .map(
@@ -420,11 +420,11 @@ function renderDecisionOutput(run) {
             <tr class="${pv ? "bg-amber-50/70" : ""}">
               <td class="py-2 px-3 font-medium text-slate-800">
                 ${escapeHtml(li.description)}
-                ${pv ? `<div class="text-[11px] font-semibold text-amber-800 mt-0.5">⚠ Unit price hike: PO rate ${formatMoney(pv.po_unit_price)} → billed ${formatMoney(pv.invoice_unit_price)} (+${pv.variance_pct}%)</div>` : ""}
+                ${pv ? `<div class="text-[11px] font-semibold text-amber-800 mt-0.5">⚠ Unit price hike: PO rate ${formatMoney(pv.po_unit_price, ext.currency)} → billed ${formatMoney(pv.invoice_unit_price, ext.currency)} (+${pv.variance_pct}%)</div>` : ""}
               </td>
               <td class="py-2 px-3 text-right font-mono-num">${li.quantity}</td>
-              <td class="py-2 px-3 text-right font-mono-num ${pv ? "text-rose-700 font-bold" : ""}">${formatMoney(li.unit_price)}</td>
-              <td class="py-2 px-3 text-right font-mono-num font-semibold">${formatMoney(li.amount)}</td>
+              <td class="py-2 px-3 text-right font-mono-num ${pv ? "text-rose-700 font-bold" : ""}">${formatMoney(li.unit_price, ext.currency)}</td>
+              <td class="py-2 px-3 text-right font-mono-num font-semibold">${formatMoney(li.amount, ext.currency)}</td>
             </tr>`;
           })
           .join("")}
@@ -510,7 +510,7 @@ async function loadDashboard() {
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
       <div class="text-xs font-semibold text-slate-500">Total Invoices Processed</div>
       <div class="text-2xl font-bold text-slate-900 font-mono-num mt-1">${m.total_processed}</div>
-      <div class="text-[11px] text-slate-500 mt-1">${formatMoney(m.total_value_processed_usd)} total volume</div>
+      <div class="text-[11px] text-slate-500 mt-1">${formatTotals(m.total_value_processed_by_currency)} total volume</div>
     </div>
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
       <div class="text-xs font-semibold text-slate-500">Touchless Auto-Approval Rate</div>
@@ -519,7 +519,7 @@ async function loadDashboard() {
     </div>
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
       <div class="text-xs font-semibold text-slate-500">Spend Protected (Flagged / Blocked)</div>
-      <div class="text-2xl font-bold text-indigo-700 font-mono-num mt-1">${formatMoney(m.value_protected_usd)}</div>
+      <div class="text-2xl font-bold text-indigo-700 font-mono-num mt-1">${formatTotals(m.value_protected_by_currency)}</div>
       <div class="text-[11px] text-slate-500 mt-1">Overruns, price hikes & duplicate catches</div>
     </div>
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
@@ -549,7 +549,7 @@ async function loadDashboard() {
       </td>
       <td class="py-3 px-4 font-mono-num text-slate-700">${escapeHtml(r.invoice_number || "—")}</td>
       <td class="py-3 px-4 font-mono-num text-slate-700">${escapeHtml(r.po_number || "—")}</td>
-      <td class="py-3 px-4 text-right font-mono-num font-semibold text-slate-900">${formatMoney(r.total_amount)}</td>
+      <td class="py-3 px-4 text-right font-mono-num font-semibold text-slate-900">${formatMoney(r.total_amount, r.currency)}</td>
       <td class="py-3 px-4 text-center font-mono-num">
         <span class="px-2 py-0.5 rounded text-[11px] font-semibold ${r.risk_score >= 50 ? "bg-rose-100 text-rose-700" : r.risk_score >= 20 ? "bg-amber-100 text-amber-800" : "bg-emerald-100 text-emerald-700"}">${r.risk_score}</span>
       </td>
@@ -576,7 +576,7 @@ async function openAuditDrawer(runId) {
     <div class="flex flex-wrap items-center justify-between gap-2">
       ${statusPill(run.final_status)}
       <div class="flex items-center gap-3 text-xs">
-        <span class="font-mono-num text-slate-600">Amount: <strong>${formatMoney(run.total_amount)}</strong></span>
+        <span class="font-mono-num text-slate-600">Amount: <strong>${formatMoney(run.total_amount, run.currency)}</strong></span>
         ${run.file_path ? `<a href="/api/runs/${encodeURIComponent(run.run_id)}/pdf" target="_blank" class="text-indigo-600 font-semibold hover:underline">View Original PDF ↗</a>` : ""}
       </div>
     </div>
@@ -632,11 +632,11 @@ async function loadMasterData() {
         <td class="py-3 px-4 font-mono-num font-bold text-slate-900">${po.po_number}</td>
         <td class="py-3 px-4 font-medium text-slate-800">${escapeHtml(po.vendor_name)}</td>
         <td class="py-3 px-4 text-slate-600">
-          ${po.line_items.map((li) => `<div>• ${escapeHtml(li.description)} (${li.quantity} × ${formatMoney(li.unit_price)})</div>`).join("")}
+          ${po.line_items.map((li) => `<div>• ${escapeHtml(li.description)} (${li.quantity} × ${formatMoney(li.unit_price, po.currency)})</div>`).join("")}
         </td>
-        <td class="py-3 px-4 text-right font-mono-num font-semibold text-slate-900">${formatMoney(po.po_total)}</td>
-        <td class="py-3 px-4 text-right font-mono-num text-slate-700">${formatMoney(po.prior_invoiced)}</td>
-        <td class="py-3 px-4 text-right font-mono-num font-semibold text-emerald-700">${formatMoney(po.remaining_balance)}</td>
+        <td class="py-3 px-4 text-right font-mono-num font-semibold text-slate-900">${formatMoney(po.po_total, po.currency)}</td>
+        <td class="py-3 px-4 text-right font-mono-num text-slate-700">${formatMoney(po.prior_invoiced, po.currency)}</td>
+        <td class="py-3 px-4 text-right font-mono-num font-semibold text-emerald-700">${formatMoney(po.remaining_balance, po.currency)}</td>
         <td class="py-3 px-4">
           <div class="flex items-center gap-2">
             <div class="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
@@ -691,9 +691,18 @@ function statusPill(status) {
   return `<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${styles}">${(status || "").replace(/_/g, " ")}</span>`;
 }
 
-function formatMoney(val) {
+const CURRENCY_SYMBOLS = { USD: "$", INR: "₹", EUR: "€", GBP: "£" };
+
+function formatMoney(val, currency = "USD") {
   if (val === null || val === undefined || isNaN(Number(val))) return "—";
-  return "$" + Number(val).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const code = currency || "USD";
+  const prefix = CURRENCY_SYMBOLS[code] || `${escapeHtml(code)} `;
+  return prefix + Number(val).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function formatTotals(byCurrency) {
+  const entries = Object.entries(byCurrency || {}).filter(([, v]) => v);
+  return entries.length ? entries.map(([code, v]) => formatMoney(v, code)).join(" + ") : formatMoney(0);
 }
 
 function escapeHtml(str) {

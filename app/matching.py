@@ -10,7 +10,7 @@ from app.schemas import ExtractedInvoice, VendorMatchResult, POMatchResult, Line
 
 
 LEGAL_SUFFIXES = re.compile(
-    r"\b(inc\.?|llc\.?|ltd\.?|corp\.?|corporation|company|co\.?|group|plc)\b",
+    r"\b(inc\.?|llc\.?|ltd\.?|limited|pvt\.?|private|pbc|corp\.?|corporation|company|co\.?|group|plc)\b",
     re.IGNORECASE,
 )
 
@@ -90,6 +90,7 @@ def match_purchase_order(
                 match_method="explicit",
                 match_confidence=1.0,
                 po_total=po["po_total"],
+                po_currency=po["currency"],
                 prior_invoiced=po["prior_invoiced"],
                 remaining_before=po["remaining_balance"],
                 po_line_items=[LineItem(**li) for li in po["line_items"]],
@@ -106,19 +107,21 @@ def match_purchase_order(
         return POMatchResult(
             matched=False,
             match_method="none",
-            notes="No PO number on invoice and vendor is unapproved, so implicit PO inference could not run.",
+            notes="No PO number on invoice, and the vendor is not in the vendor master, so a PO could not be inferred.",
         )
 
     candidate_pos = [
         po
         for po in list_purchase_orders()
-        if po["vendor_id"] == vendor_match.vendor_id and po["status"] in ("OPEN", "PARTIALLY_INVOICED")
+        if po["vendor_id"] == vendor_match.vendor_id
+        and po["status"] in ("OPEN", "PARTIALLY_INVOICED")
+        and po["currency"] == extracted.currency
     ]
     if not candidate_pos:
         return POMatchResult(
             matched=False,
             match_method="none",
-            notes=f"No open Purchase Orders found for vendor {vendor_match.canonical_name}.",
+            notes=f"No open {extracted.currency} Purchase Orders found for vendor {vendor_match.canonical_name}.",
         )
 
     best_po = None
@@ -136,6 +139,7 @@ def match_purchase_order(
             match_method="inferred",
             match_confidence=round(best_score, 3),
             po_total=best_po["po_total"],
+            po_currency=best_po["currency"],
             prior_invoiced=best_po["prior_invoiced"],
             remaining_before=best_po["remaining_balance"],
             po_line_items=[LineItem(**li) for li in best_po["line_items"]],

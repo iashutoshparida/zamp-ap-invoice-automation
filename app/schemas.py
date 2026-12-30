@@ -48,6 +48,7 @@ class POMatchResult(BaseModel):
     match_method: str = "none"  # explicit | inferred | none
     match_confidence: float = 0.0
     po_total: float = 0.0
+    po_currency: str = "USD"
     prior_invoiced: float = 0.0
     remaining_before: float = 0.0
     po_line_items: List[LineItem] = Field(default_factory=list)

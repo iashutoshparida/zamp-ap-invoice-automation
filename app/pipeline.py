@@ -11,6 +11,7 @@ from app.extractor import extract_invoice
 from app.matching import match_vendor, match_purchase_order
 from app.policy_engine import evaluate_all_rules
 from app.reasoning import synthesize_decision
+from app.money import format_money
 from app.database import save_run, update_po_invoiced_amount
 
 
@@ -56,7 +57,7 @@ async def run_invoice_pipeline_stream(
             f"{'Scanned image' if extracted.is_scanned_image else 'Digital PDF'} • "
             f"{extracted.vendor_name or 'Unknown Vendor'} • "
             f"{extracted.invoice_number or 'No Inv #'} • "
-            f"{f'${extracted.total_amount:,.2f}' if extracted.total_amount is not None else 'No Total'} "
+            f"{format_money(extracted.total_amount, extracted.currency) if extracted.total_amount is not None else 'No Total'} "
             f"({int(extracted.overall_confidence * 100)}% conf)"
         ),
         "data": extracted.model_dump(),
@@ -80,7 +81,7 @@ async def run_invoice_pipeline_stream(
         "stage": 2,
         "duration_ms": stage_timings["stage_2_ms"],
         "summary": (
-            f"Vendor: {vendor_match.canonical_name if vendor_match.matched else 'UNAPPROVED'} "
+            f"Vendor: {vendor_match.canonical_name if vendor_match.matched else 'NOT IN VENDOR MASTER'} "
             f"• PO: {po_match.po_number + ' (' + po_match.match_method + ')' if po_match.matched else 'NOT FOUND'}"
         ),
         "data": {"vendor": vendor_match.model_dump(), "po": po_match.model_dump()},
@@ -170,7 +171,7 @@ async def run_invoice_pipeline_stream(
     po_updated_note = "PO balance unchanged (awaiting review/rejection)."
     if decision.decision == "AUTO_APPROVED" and po_match.matched and po_match.po_number and extracted.total_amount:
         update_po_invoiced_amount(po_match.po_number, extracted.total_amount)
-        po_updated_note = f"Updated {po_match.po_number} invoiced balance (+${extracted.total_amount:,.2f})."
+        po_updated_note = f"Updated {po_match.po_number} invoiced balance (+{format_money(extracted.total_amount, extracted.currency)})."
 
     if visual_pacing:
         await asyncio.sleep(0.20)

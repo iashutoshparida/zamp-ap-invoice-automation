@@ -11,10 +11,10 @@ An end-to-end Accounts Payable automation workflow built for the **AI Solutions 
 1. **Stage 1 — Document Ingestion & Extraction (AI / OCR Layer):** Accepts digital or image-only scanned PDFs. Uses Google Gemini Multimodal (`gemini-2.5-flash`) with strict JSON structured outputs, plus a built-in deterministic fallback parser so the app works immediately out of the box.
 2. **Stage 2 — Vendor Normalization & PO Lookup:** Cleans legal suffixes (`LLC`, `Inc.`, `Corp.`) via fuzzy matching against the approved vendor master. Matches explicit PO references or **infers missing POs** using weighted line-item description similarity (70%) + amount proximity (30%).
 3. **Stage 3 — Deterministic Policy & Compliance Engine (Pure Python):** Runs 6 auditable controls with zero LLM math:
-   - `R1` Approved Active Vendor Check
+   - `R1` Approved Active Vendor Check (unknown vendors are flagged for review; deactivated vendors are rejected)
    - `R2` Mandatory Fields & Extraction Confidence Floor
    - `R3` Exact & Near-Duplicate Detection (30-day rolling window + stem normalization catching `INV-882` vs `INV-882-R`)
-   - `R4` Purchase Order Match (Explicit vs. Inferred)
+   - `R4` Purchase Order Match (Explicit vs. Inferred; no PO is flagged for review, a non-existent PO is rejected)
    - `R5` Line-Item, Tax & Grand Total Arithmetic Verification
    - `R6` Cumulative Split-PO Ceiling & Line-Item Unit-Price Creep Tolerance (`±2%` or `$50`, whichever is lower)
 4. **Stage 4 — Plain-English Decision Synthesis:** Produces `AUTO_APPROVED`, `FLAGGED_FOR_REVIEW`, or `REJECTED` with a transparent `0–100` risk score, plain-English buyer explanation, recommended next step, and an auto-drafted vendor reply email whenever action is needed.

@@ -65,7 +65,7 @@ POLICY_ASSUMPTIONS = [
     },
     {
         "rule": "Vendor Master Gating",
-        "setting": "Invoice vendor must match an ACTIVE vendor in the approved procurement directory",
+        "setting": "Only ACTIVE approved vendors can be auto-approved; unknown vendors go to human review and deactivated vendors are rejected",
         "rationale": "Blocks payment fraud and unauthorized spend before an invoice enters payment queues."
     }
 ]
